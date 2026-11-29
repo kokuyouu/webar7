@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Задание 7 — Unity WebAR · Drag & Scale</title>
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;font-family:Arial,sans-serif}canvas{display:block;width:100%;height:100%;outline:none;touch-action:none}#unity-container{position:fixed;inset:0}.panel{position:fixed;bottom:8px;left:8px;right:8px;width:fit-content;max-width:calc(100% - 32px);padding:8px;background:white;color:black}.buttons{display:flex;gap:6px;margin:6px 0}button{min-height:32px}p{margin:6px 0;font-size:14px}p:empty{display:none}#entervr{display:none}#loading{position:fixed;top:8px;left:8px;padding:8px;background:white}#error{white-space:pre-wrap;color:#a00}.ar,.ar body{background:transparent}.ar canvas{opacity:0}
+</style>
+</head>
+<body>
+<div id="unity-container"><canvas id="unity-canvas" tabindex="0" aria-label="Куб: перетащите пальцем или мышью, измените масштаб двумя пальцами или колесом"></canvas></div>
+
+<div class="panel" data-ui>
+<div id="feedback" role="status">Масштаб 1,00× · Куб готов</div>
+<div class="buttons"><button id="enterar" disabled>Запустить AR</button><button id="reset" class="secondary" disabled>Сбросить</button><button id="entervr" class="secondary" disabled>VR</button></div>
+<p id="status">Проверяем поддержку WebXR…</p>
+<p>Один палец — перемещение · Два — масштаб<br>На компьютере: мышь и колесо</p><p id="error" role="alert"></p>
+</div>
+<div id="loading"><progress id="progress" max="1" value="0"></progress><p id="load-label">Подготавливаем WebGL…</p></div>
+<script>
+var unityInstance=null, supported=false, canvas=document.getElementById('unity-canvas');
+var arButton=document.getElementById('enterar'), statusText=document.getElementById('status');
+function setSupported(value){supported=value;arButton.disabled=!value||!unityInstance;statusText.textContent=value?'AR доступен. Куб появится перед камерой.':'AR недоступен в этом браузере. Работает 3D-предпросмотр.';}
+document.addEventListener('onARSupportedCheck',e=>setSupported(e.detail.supported));
+if(navigator.xr) navigator.xr.isSessionSupported('immersive-ar').then(setSupported).catch(()=>setSupported(false));else setSupported(false);
+document.addEventListener('onVRSupportedCheck',e=>{var b=document.getElementById('entervr');b.style.display=e.detail.supported?'inline-block':'none';b.disabled=!unityInstance;});
+arButton.onclick=()=>{if(unityInstance)unityInstance.Module.WebXR.toggleAR();};
+document.getElementById('entervr').onclick=()=>unityInstance?.Module.WebXR.toggleVR();
+document.getElementById('reset').onclick=()=>{releasePointers();unityInstance?.SendMessage('InteractionBridge','ResetObject');};
+document.addEventListener('webar-session',e=>{releasePointers();unityInstance?.SendMessage('InteractionBridge','SetDOMOverlay',String(!e.detail.active || e.detail.overlay));});
+document.addEventListener('webar-session-error',e=>document.getElementById('error').textContent=e.detail.message);
+window.addEventListener('webar-state',e=>{
+ var s=e.detail, ar=s.mode==='AR'; document.documentElement.classList.toggle('ar',ar);
+ arButton.textContent=ar?'Выйти из AR':'Запустить AR';
+ document.getElementById('feedback').textContent='Масштаб '+s.scale.toFixed(2).replace('.',',')+'× · '+(s.selected?'Объект выбран':s.hovered?'Можно перетащить':'Куб готов');
+ if(ar)statusText.textContent='Касайтесь куба для перемещения и масштабирования.';
+});
+var config={dataUrl:'Build/WebGL.data',frameworkUrl:'Build/WebGL.framework.js',codeUrl:'Build/WebGL.wasm',streamingAssetsUrl:'StreamingAssets',companyName:'MIREA',productName:'WebAR Task 7',productVersion:'1.1.0',devicePixelRatio:Math.min(devicePixelRatio||1,2),showBanner:(message,type)=>{if(type==='error')document.getElementById('error').textContent=message;}};
+var script=document.createElement('script');script.src='Build/WebGL.loader.js';
+script.onload=()=>createUnityInstance(canvas,config,p=>{document.getElementById('progress').value=p;document.getElementById('load-label').textContent=Math.round(p*100)+'%';}).then(instance=>{unityInstance=instance;document.getElementById('loading').style.display='none';document.getElementById('reset').disabled=false;setSupported(supported);canvas.focus();document.documentElement.dataset.unityReady='true';}).catch(e=>{document.getElementById('loading').style.display='none';document.getElementById('error').textContent=String(e);});
+script.onerror=()=>document.getElementById('load-label').textContent='Не удалось загрузить Unity. Обновите страницу.';document.body.appendChild(script);
+const pointers=new Map();
+function sendPointers(phase){
+ if(!unityInstance)return;
+ const p=Array.from(pointers.values()).slice(0,2), r=canvas.getBoundingClientRect();
+ const norm=a=>({x:(a.x-r.left)/r.width,y:1-(a.y-r.top)/r.height});
+ const a=p[0]?norm(p[0]):{x:0,y:0}, b=p[1]?norm(p[1]):a;
+ unityInstance.SendMessage('InteractionBridge','ReceiveGesture',JSON.stringify({phase,count:p.length,x:a.x,y:a.y,x2:b.x,y2:b.y}));
+}
+function releasePointers(){pointers.clear();sendPointers('cancel');}
+canvas.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse'&&e.button!==0)return;e.preventDefault();pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});canvas.setPointerCapture(e.pointerId);sendPointers('down');});
+canvas.addEventListener('pointermove',e=>{if(!pointers.has(e.pointerId))return;e.preventDefault();pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});sendPointers('move');});
+canvas.addEventListener('pointerup',e=>{pointers.delete(e.pointerId);sendPointers(pointers.size?'move':'up');});
+canvas.addEventListener('pointercancel',releasePointers);
+canvas.addEventListener('lostpointercapture',e=>{if(pointers.has(e.pointerId))releasePointers();});
+canvas.addEventListener('wheel',e=>{e.preventDefault();if(!unityInstance)return;const r=canvas.getBoundingClientRect();unityInstance.SendMessage('InteractionBridge','ReceiveGesture',JSON.stringify({phase:'wheel',count:1,x:(e.clientX-r.left)/r.width,y:1-(e.clientY-r.top)/r.height,delta:Math.max(-500,Math.min(500,e.deltaY))}));},{passive:false});
+window.addEventListener('blur',releasePointers);document.addEventListener('visibilitychange',()=>{if(document.hidden)releasePointers();});
+document.body.addEventListener('beforexrselect',e=>e.preventDefault());
+</script></body></html>
